@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Parallel Lines</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#eaf1fa;font-family:Arial,sans-serif;color:#2b3a55}
+
+  .app{height:100%;display:flex;flex-direction:column;align-items:center;padding:16px;gap:12px}
+
+  .board-wrap{position:relative;width:100%;max-width:920px;flex:1;min-height:0;
+    background:#ffffff;border-radius:16px;box-shadow:0 10px 30px rgba(30,60,110,.10);
+    overflow:hidden;border:1px solid #dbe7f4;}
+
+  canvas{display:block;width:100%;height:100%;touch-action:none;cursor:crosshair}
+
+  .toolbar{position:absolute;top:12px;right:12px;display:flex;gap:8px;
+    background:#f4f8fc;border:1px solid #d7e6f5;border-radius:12px;padding:6px;
+    box-shadow:0 4px 14px rgba(30,60,110,.12);z-index:5}
+  .toolbar button{width:40px;height:40px;display:flex;align-items:center;justify-content:center;
+    border:0;border-radius:8px;background:transparent;color:#33415c;cursor:pointer;
+    transition:background .15s ease,color .15s ease,transform .1s ease}
+  .toolbar button svg{width:20px;height:20px;stroke:currentColor;fill:none}
+  .toolbar button:hover{background:#e4edf9;color:#1c2c47}
+  .toolbar button:active{transform:scale(.92)}
+
+  .success{position:absolute;top:14px;left:14px;display:flex;align-items:center;justify-content:center;
+    width:44px;height:44px;border-radius:50%;background:#e4f8ee;border:3px solid #8fdcb2;
+    opacity:0;transform:scale(.5);transition:opacity .25s ease,transform .25s ease;z-index:6}
+  .success.show{opacity:1;transform:scale(1)}
+  .success svg{width:24px;height:24px;stroke:#1c8a52;fill:none;stroke-width:2.6}
+
+  .progress{display:flex;justify-content:center;gap:10px;min-height:14px}
+  .dot{width:11px;height:11px;border-radius:50%;background:#c3cad4;transition:.25s}
+  .dot.current{background:#2b82d3;transform:scale(1.25);box-shadow:0 0 0 4px rgba(43,130,211,.13)}
+  .dot.done{background:#29a864}
+</style>
+</head>
+<body>
+<main class="app">
+  <div class="board-wrap">
+    <div class="toolbar">
+      <button id="resetBtn" aria-label="Reset attempt" title="Reset attempt">
+        <svg viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 12a9 9 0 1 1 3 6.7"></path>
+          <path d="M3 21v-5h5"></path>
+        </svg>
+      </button>
+    </div>
+    <div class="success" id="success">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.5l2.5 2.5L16 9"></path></svg>
+    </div>
+    <canvas id="board"></canvas>
+  </div>
+  <div class="progress" id="progress"></div>
+</main>
+
+<script>
+const ROUNDS = [
+  { dx: 5, dy: 0 },
+  { dx: 0, dy: 5 },
+  { dx: 4, dy: 4 },
+  { dx: 5, dy: 2 },
+  { dx: 4, dy: -3 }
+];
+
+const canvas = document.getElementById("board");
+const ctx = canvas.getContext("2d");
+const progressEl = document.getElementById("progress");
+const successEl = document.getElementById("success");
+const resetBtn = document.getElementById("resetBtn");
+
+const CELL = 31;
+const EXTEND_CELLS = 2.5;
+const POINT_R = 5;
+const TOLERANCE = 1e-6;
+
+let cols, rows;
+let roundIndex = 0, completed = 0, finished = false;
+let given = null;          // {ax,ay,bx,by} in grid cells for the given line
+let student = [];          // clicked points (grid cell coords), up to 2
+let studentLine = null;    // {ax,ay,bx,by} once 2 points placed
+let studentState = null;   // null | "ok" | "wrong"
+let hover = null;
+
+function resize(){
+  const displayWidth = canvas.parentElement.clientWidth;
+  const displayHeight = canvas.parentElement.clientHeight;
+  cols = Math.max(12, Math.floor(displayWidth / CELL));
+  rows = Math.max(9, Math.floor(displayHeight / CELL));
+  canvas.width = cols * CELL;
+  canvas.height = rows * CELL;
+  computeGivenLine();
+  draw();
+}
+
+function computeGivenLine(){
+  const { dx, dy } = ROUNDS[roundIndex];
+  let ax = Math.round(cols / 2 - dx / 2);
+  let ay = Math.round(rows / 2 - dy / 2);
+  let bx = ax + dx, by = ay + dy;
+  const margin = 1;
+  const minX = Math.min(ax, bx), maxX = Math.max(ax, bx);
+  const minY = Math.min(ay, by), maxY = Math.max(ay, by);
+  let shiftX = 0, shiftY = 0;
+  if(minX < margin) shiftX = margin - minX;
+  if(maxX > cols - 1 - margin) shiftX = (cols - 1 - margin) - maxX;
+  if(minY < margin) shiftY = margin - minY;
+  if(maxY > rows - 1 - margin) shiftY = (rows - 1 - margin) - maxY;
+  ax += shiftX; bx += shiftX; ay += shiftY; by += shiftY;
+  given = { ax, ay, bx, by };
+}
+
+function snap(px, py){
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
+  const x = (px - rect.left) * scaleX, y = (py - rect.top) * scaleY;
+  let gx = Math.round(x / CELL), gy = Math.round(y / CELL);
+  gx = Math.min(Math.max(gx, 0), cols);
+  gy = Math.min(Math.max(gy, 0), rows);
+  return { x: gx, y: gy };
+}
+
+function extendPx(a, b){
+  const ax = a.x * CELL, ay = a.y * CELL, bx = b.x * CELL, by = b.y * CELL;
+  const dx = bx - ax, dy = by - ay;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len, uy = dy / len;
+  const ext = EXTEND_CELLS * CELL;
+  return { ax: ax - ux * ext, ay: ay - uy * ext, bx: bx + ux * ext, by: by + uy * ext };
+}
+
+function drawGrid(){
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  for(let c = 0; c <= cols; c++){
+    const x = c * CELL + 0.5;
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, rows * CELL);
+    ctx.strokeStyle = (c % 5 === 0) ? "#a9cdec" : "#cfe3f7";
+    ctx.lineWidth = (c % 5 === 0) ? 1.2 : 1;
+    ctx.stroke();
+  }
+  for(let r = 0; r <= rows; r++){
+    const y = r * CELL + 0.5;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cols * CELL, y);
+    ctx.strokeStyle = (r % 5 === 0) ? "#a9cdec" : "#cfe3f7";
+    ctx.lineWidth = (r % 5 === 0) ? 1.2 : 1;
+    ctx.stroke();
+  }
+}
+
+function strokeLine(a, b, color, width){
+  const e = extendPx(a, b);
+  ctx.beginPath(); ctx.moveTo(e.ax, e.ay); ctx.lineTo(e.bx, e.by);
+  ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = "round"; ctx.stroke();
+}
+
+function dot(px, py, color){
+  ctx.beginPath(); ctx.arc(px * CELL, py * CELL, POINT_R, 0, Math.PI * 2);
+  ctx.fillStyle = color; ctx.fill();
+  ctx.lineWidth = 1.5; ctx.strokeStyle = "#ffffff"; ctx.stroke();
+}
+
+function draw(){
+  drawGrid();
+
+  strokeLine({ x: given.ax, y: given.ay }, { x: given.bx, y: given.by }, "#33415c", 3);
+  dot(given.ax, given.ay, "#33415c");
+  dot(given.bx, given.by, "#33415c");
+
+  if(studentLine){
+    const color = studentState === "ok" ? "#25a660" : studentState === "wrong" ? "#df5560" : "#2c7fce";
+    strokeLine({ x: studentLine.ax, y: studentLine.ay }, { x: studentLine.bx, y: studentLine.by }, color, 3);
+    dot(studentLine.ax, studentLine.ay, color);
+    dot(studentLine.bx, studentLine.by, color);
+  } else if(student.length === 1){
+    dot(student[0].x, student[0].y, "#2c7fce");
+    if(hover){
+      const e = extendPx(student[0], hover);
+      ctx.save(); ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.moveTo(e.ax, e.ay); ctx.lineTo(e.bx, e.by);
+      ctx.strokeStyle = "#9fb3d9"; ctx.lineWidth = 2; ctx.stroke();
+      ctx.restore();
+    }
+  } else if(hover){
+    ctx.beginPath(); ctx.arc(hover.x * CELL, hover.y * CELL, POINT_R, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(43,89,195,.25)"; ctx.fill();
+  }
+}
+
+function updateProgress(){
+  progressEl.replaceChildren(...ROUNDS.map((_, i) => {
+    const d = document.createElement("span");
+    d.className = "dot " + (i < completed ? "done" : (!finished && i === roundIndex) ? "current" : "");
+    return d;
+  }));
+}
+
+function evaluate(){
+  const gdx = given.bx - given.ax, gdy = given.by - given.ay;
+  const sdx = studentLine.bx - studentLine.ax, sdy = studentLine.by - studentLine.ay;
+  const cross = gdx * sdy - gdy * sdx;
+  const parallel = Math.abs(cross) < TOLERANCE;
+  const vx = studentLine.ax - given.ax, vy = studentLine.ay - given.ay;
+  const collinear = Math.abs(gdx * vy - gdy * vx) < TOLERANCE;
+  const ok = parallel && !collinear;
+
+  studentState = ok ? "ok" : "wrong";
+  draw();
+
+  if(ok){
+    completed = roundIndex + 1;
+    updateProgress();
+    if(roundIndex === ROUNDS.length - 1){
+      finished = true;
+      successEl.classList.add("show");
+    } else {
+      setTimeout(nextRound, 700);
+    }
+  } else {
+    setTimeout(() => {
+      student = [];
+      studentLine = null;
+      studentState = null;
+      draw();
+    }, 650);
+  }
+}
+
+function nextRound(){
+  roundIndex++;
+  student = [];
+  studentLine = null;
+  studentState = null;
+  computeGivenLine();
+  updateProgress();
+  draw();
+}
+
+function handleClick(clientX, clientY){
+  if(finished || studentLine) return;
+  const p = snap(clientX, clientY);
+  if(student.length === 0){
+    student = [p];
+  } else {
+    if(student[0].x === p.x && student[0].y === p.y) return;
+    studentLine = { ax: student[0].x, ay: student[0].y, bx: p.x, by: p.y };
+    evaluate();
+  }
+  draw();
+}
+
+canvas.addEventListener("click", e => handleClick(e.clientX, e.clientY));
+canvas.addEventListener("mousemove", e => { hover = snap(e.clientX, e.clientY); draw(); });
+canvas.addEventListener("mouseleave", () => { hover = null; draw(); });
+canvas.addEventListener("touchstart", e => {
+  if(e.touches.length === 1){ const t = e.touches[0]; hover = snap(t.clientX, t.clientY); draw(); }
+}, { passive: true });
+canvas.addEventListener("touchend", e => {
+  const t = e.changedTouches[0]; if(t) handleClick(t.clientX, t.clientY);
+}, { passive: true });
+
+resetBtn.addEventListener("click", () => {
+  if(finished) return;
+  student = []; studentLine = null; studentState = null; draw();
+});
+
+window.addEventListener("resize", resize);
+updateProgress();
+resize();
+</script>
+</body>
+</html>
